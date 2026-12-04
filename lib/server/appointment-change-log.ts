@@ -50,6 +50,23 @@ function yesNoLabel(value: boolean | null) {
   return value ? "Yes" : "No";
 }
 
+/**
+ * True when a field is being filled in for the first time.
+ *
+ * Going from nothing to something is completing the record, not altering it —
+ * assigning a stylist who was never set, or answering Purchased on an appointment
+ * that hadn't been checked out yet. Those are the ordinary course of using the
+ * log and they are not recorded, because a log full of them is a log nobody
+ * reads.
+ *
+ * Note this is one-directional: the reverse, a value being wiped back to blank,
+ * IS recorded. Erasing a stylist or clearing a sale changes someone's numbers
+ * exactly as much as overwriting them would.
+ */
+function isFirstEntry(before: unknown, after: unknown) {
+  return (before === null || before === undefined) && after !== null && after !== undefined;
+}
+
 function baseRow(
   context: ChangeLogContext,
   actor: ActingUser,
@@ -70,7 +87,9 @@ function baseRow(
 
 /**
  * One row per tracked field that actually changed. An edit that touches only
- * price, size or heard-from produces nothing, which is the point.
+ * price, size or heard-from produces nothing, and neither does filling a tracked
+ * field in for the first time — see isFirstEntry. Both are the point: the log is
+ * for records being altered, not for records being completed.
  */
 export function buildAppointmentChangeRows({
   context,
@@ -106,19 +125,21 @@ export function buildAppointmentChangeRows({
     });
   }
 
-  if ((before.stylistName ?? null) !== (after.stylistName ?? null)) {
+  const previousStylist = before.stylistName ?? null;
+  const nextStylist = after.stylistName ?? null;
+  if (previousStylist !== nextStylist && !isFirstEntry(previousStylist, nextStylist)) {
     rows.push({
       ...base,
       field: ChangeLogField.ASSIGNED_STYLIST,
-      oldValue: before.stylistName ?? "Unassigned",
-      newValue: after.stylistName ?? "Unassigned"
+      oldValue: previousStylist ?? "Unassigned",
+      newValue: nextStylist ?? "Unassigned"
     });
   }
 
-  // Compared with === on the tri-state rather than on truthiness: going from
-  // unanswered to "No" is a real edit, and treating null and false as the same
-  // would quietly drop it.
-  if (before.purchased !== after.purchased) {
+  // Compared with === rather than on truthiness, so that clearing an answer back
+  // to blank ("Yes" → "Not set") is still caught — treating null and false as the
+  // same would lose it.
+  if (before.purchased !== after.purchased && !isFirstEntry(before.purchased, after.purchased)) {
     rows.push({
       ...base,
       field: ChangeLogField.PURCHASED,
@@ -127,7 +148,10 @@ export function buildAppointmentChangeRows({
     });
   }
 
-  if (before.otherPurchase !== after.otherPurchase) {
+  if (
+    before.otherPurchase !== after.otherPurchase &&
+    !isFirstEntry(before.otherPurchase, after.otherPurchase)
+  ) {
     rows.push({
       ...base,
       field: ChangeLogField.OTHER_PURCHASE,

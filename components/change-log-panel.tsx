@@ -104,8 +104,9 @@ export function ChangeLogPanel({
       <p className="settings-copy">
         Only the changes that affect pay are recorded: appointment type, visit type, assigned
         stylist, purchased, other sale, and deleting an entry. Location, wear date, heard-from,
-        price point and size are not tracked. Nobody — including an admin — can edit or remove a
-        line once it is written.
+        price point and size are not tracked, and neither is filling a blank field in for the first
+        time — only altering or clearing something already recorded. Nobody — including an admin —
+        can edit or remove a line once it is written.
       </p>
     </section>
   );
