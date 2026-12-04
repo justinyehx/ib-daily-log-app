@@ -76,6 +76,11 @@ export function AppShell({ activeView, storeSlug, storeName, session, snapshot, 
 
   const navItems = buildNavItems(storeSlug);
   const visibleNavItems = navItems.filter((item) => {
+    // Scheduling is hidden from every role — it isn't in use. The page and its
+    // model are left in place, reachable by URL, so turning it back on later is
+    // a one-line change rather than a rebuild.
+    if (item.key === "scheduling") return false;
+
     if (session.role === "USER") {
       return item.key === "dashboard" || item.key === "daily-log";
     }
@@ -85,8 +90,7 @@ export function AppShell({ activeView, storeSlug, storeName, session, snapshot, 
     }
 
     if (session.role === "MANAGER") {
-      // "scheduling" is hidden while its seasonal model is still provisional.
-      return item.key !== "admin-view" && item.key !== "scheduling";
+      return item.key !== "admin-view";
     }
 
     return true;

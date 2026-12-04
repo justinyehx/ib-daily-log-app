@@ -3,8 +3,10 @@ import { redirect } from "next/navigation";
 
 import { AppShell } from "@/components/app-shell";
 import { AutoRefresh } from "@/components/auto-refresh";
+import { ChangeLogPanel } from "@/components/change-log-panel";
 import { DailyLogTableSection } from "@/components/daily-log-table-section";
 import { ReportFiltersForm } from "@/components/report-filters-form";
+import { getAppointmentChangeLog } from "@/lib/change-log-data";
 import { getCurrentSession } from "@/lib/auth";
 import { getDailyLogData } from "@/lib/daily-log-data";
 import { createDailyLogEntry, deleteDailyLogEntry, updateDailyLogEntry } from "@/lib/server/daily-log-actions";
@@ -36,6 +38,14 @@ export default async function DailyLogPage({ params, searchParams }: DailyLogPag
   const activeEditId = typeof resolvedSearchParams?.editId === "string" ? resolvedSearchParams.editId : "";
 
   if (!dailyLog) return null;
+
+  // Managers and admins only — the log exists so the people who sign off on pay
+  // can see who changed what, and showing it to the staff it monitors would
+  // defeat the purpose. Fetched only for those roles so it costs nobody else.
+  const canSeeChangeLog = session.role === "MANAGER" || session.role === "ADMIN";
+  const changeLog = canSeeChangeLog
+    ? await getAppointmentChangeLog(storeSlug, dailyLog.filters, timezone)
+    : null;
 
   const todayDate = getTodayDateString(timezone);
   const now = new Date();
@@ -203,6 +213,14 @@ export default async function DailyLogPage({ params, searchParams }: DailyLogPag
             </table>
           </div>
         </section>
+
+        {changeLog ? (
+          <ChangeLogPanel
+            data={changeLog}
+            filterSummary={dailyLog.filterSummary}
+            showStoreColumn={dailyLog.store.slug === "galleria-curve"}
+          />
+        ) : null}
       </div>
     </AppShell>
   );

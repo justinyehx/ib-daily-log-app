@@ -28,6 +28,39 @@ const STORE_LABELS: Record<string, string> = {
   [COMBINED_STORE_SLUG]: COMBINED_STORE_NAME
 };
 
+/** Who actually performed an action, for audit attribution. */
+export type ActingUser = {
+  id: string | null;
+  fullName: string;
+  role: DemoRole;
+};
+
+/**
+ * Resolves the real signed-in account behind an action.
+ *
+ * Deliberately ignores role preview: an admin previewing as a manager is still
+ * the admin, and an audit trail that recorded the costume rather than the person
+ * would be worse than none. Returns a clearly-marked unknown rather than throwing,
+ * so a missing session can never be the reason a change goes unrecorded.
+ */
+export async function getActingUser(): Promise<ActingUser> {
+  const cookieStore = await cookies();
+  const userId = cookieStore.get("ib-demo-user-id")?.value || "";
+  const cookieRole = parseRole(cookieStore.get("ib-demo-role")?.value) || "USER";
+
+  if (userId) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, fullName: true, role: true }
+    });
+    if (user) {
+      return { id: user.id, fullName: user.fullName, role: user.role };
+    }
+  }
+
+  return { id: null, fullName: "Unknown (no sign-in)", role: cookieRole };
+}
+
 export async function getActiveStoreSlug() {
   const cookieStore = await cookies();
   return cookieStore.get("ib-demo-store")?.value || appEnv.defaultStoreSlug;

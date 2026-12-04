@@ -7,7 +7,7 @@
  * Returns the UTC offset in milliseconds between UTC and the given timezone
  * at a specific instant. Positive = timezone is behind UTC (e.g. CDT = UTC-5 → +300 min).
  */
-function getUtcOffsetMs(timezone: string, date: Date): number {
+export function getUtcOffsetMs(timezone: string, date: Date): number {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: timezone,
     year: "numeric",

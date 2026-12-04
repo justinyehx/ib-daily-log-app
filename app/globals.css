@@ -3824,3 +3824,122 @@ textarea:disabled {
   margin: 0;
   opacity: 0.8;
 }
+
+/* Inline sign-in failure message */
+.login-error {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid #e9c4c0;
+  border-left: 4px solid #b3402f;
+  border-radius: 10px;
+  background: #fdedec;
+  color: #8a3a2f;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   STYLIST TREND TABLE (Admin View) — stylists × months
+   ══════════════════════════════════════════════════════════════════════════ */
+
+.trend-wrap { display: flex; flex-direction: column; gap: 14px; }
+
+.trend-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  align-items: flex-end;
+}
+
+.trend-sort { min-width: 220px; }
+
+.trend-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  padding-bottom: 8px;
+}
+
+.trend-table { min-width: 1100px; }
+
+/* The name column stays put while the months scroll sideways. */
+.trend-table .trend-name-col {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--panel, #fffdfa);
+  text-align: left;
+  min-width: 170px;
+  box-shadow: 1px 0 0 rgba(171, 93, 59, 0.14);
+}
+
+.trend-table thead .trend-name-col { z-index: 3; }
+
+.trend-cell, .trend-total-col {
+  text-align: center;
+  min-width: 80px;
+  padding: 7px 5px;
+  line-height: 1.3;
+}
+
+.trend-rate { display: block; font-weight: 700; font-size: 1.08rem; }
+.trend-rate.muted { opacity: 0.45; font-weight: 600; }
+.trend-counts { display: block; font-size: 0.86rem; opacity: 0.68; font-variant-numeric: tabular-nums; }
+.trend-empty { opacity: 0.25; }
+
+.trend-total-col {
+  font-weight: 700;
+  background: rgba(171, 93, 59, 0.06);
+  min-width: 86px;
+}
+
+.trend-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  opacity: 0.85;
+}
+
+.trend-swatch {
+  width: 26px;
+  height: 12px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.trend-swatch-neutral { background: transparent; border: 1px solid rgba(171, 93, 59, 0.25); }
+
+@media (max-width: 640px) {
+  .trend-table .trend-name-col { min-width: 130px; }
+  .trend-cell, .trend-total-col { min-width: 66px; }
+  .trend-rate { font-size: 0.98rem; }
+  .trend-counts { font-size: 0.78rem; }
+}
+
+/* Change Log — read-only audit of pay-affecting edits, below Customer Search. */
+.panel-header-meta {
+  text-align: right;
+  flex: 0 0 auto;
+}
+
+.change-log-table { min-width: 880px; }
+.change-log-table td { vertical-align: top; }
+.change-log-when { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.change-log-change { min-width: 260px; }
+
+/* A removed entry is the one change that can't be seen anywhere else, so it reads
+   differently from a field edit. */
+/* Name and role on one line, so a row is a single line tall. */
+.change-log-actor { white-space: nowrap; }
+.change-log-actor-role { opacity: 0.62; }
+
+.change-log-deletion { background: rgba(194, 94, 74, 0.07); }
+.change-log-deletion .change-log-change { font-weight: 600; }
+
+@media (max-width: 640px) {
+  .change-log-table { min-width: 680px; }
+  .change-log-change { min-width: 200px; }
+}

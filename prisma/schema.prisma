@@ -247,6 +247,56 @@ model BridalLiveAppointment {
   @@index([storeId, appointmentDate, isNoShow, isCheckedIn])
 }
 
+/**
+ * Append-only record of the edits that can move someone's pay.
+ *
+ * Only the pay-affecting fields are recorded: appointment type, visit type,
+ * assigned stylist, purchased, other sale, and deletion of a whole entry.
+ * Location, wear date, heard-from, price point and size are deliberately left
+ * out — they don't affect pay, and logging them would bury the changes that do.
+ *
+ * Deliberately has NO foreign keys. An audit record that cascades away with the
+ * row it describes is worthless precisely when it matters, so the appointment,
+ * store, guest, stylist and actor are all written in as plain snapshots. The log
+ * therefore still reads correctly after a guest is renamed, a stylist leaves, or
+ * an appointment is removed.
+ *
+ * Immutability is enforced in the database, not here: triggers reject UPDATE and
+ * DELETE on this table, so nothing in the app — or any other client using these
+ * credentials — can quietly rewrite history.
+ */
+model AppointmentChangeLog {
+  id              String         @id @default(cuid())
+  appointmentId   String
+  storeId         String
+  storeName       String
+  appointmentDate DateTime       @db.Date
+  guestName       String
+  /** The stylist on the appointment at the moment of the change. */
+  stylistName     String?
+  field           ChangeLogField
+  oldValue        String?
+  newValue        String?
+  /** Null only if a change somehow reaches the DB without a signed-in session. */
+  actorUserId     String?
+  actorName       String
+  actorRole       String
+  changedAt       DateTime       @default(now())
+
+  @@index([storeId, changedAt])
+  @@index([appointmentId, changedAt])
+  @@index([changedAt])
+}
+
+enum ChangeLogField {
+  APPOINTMENT_TYPE
+  VISIT_TYPE
+  ASSIGNED_STYLIST
+  PURCHASED
+  OTHER_PURCHASE
+  ENTRY_DELETED
+}
+
 model BridalLiveToken {
   id        String   @id
   token     String

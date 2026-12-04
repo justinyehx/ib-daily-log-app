@@ -3,10 +3,12 @@
 import { AppointmentStatus, StoreOptionKind, VisitType } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 
+import { getActingUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { normalizeName } from "@/lib/strings";
 import { skipsPurchasedField } from "@/lib/appointment-form-utils";
 import { verifyPassword } from "@/lib/passwords";
+import { buildAppointmentChangeRows } from "@/lib/server/appointment-change-log";
 import {
   resolveLocationForStore,
   resolveOptionForStore,
@@ -16,6 +18,72 @@ import {
 function asString(value: FormDataEntryValue | null) {
   if (typeof value !== "string") return "";
   return value.trim();
+}
+
+/**
+ * Relations the change log needs when a dashboard card edits a tracked field.
+ *
+ * Neither the checkout card nor the details card can change appointment type or
+ * visit type, so those two never differ here — but both can reassign the stylist
+ * and both set Purchased and Other sale, so they are logged on the same terms as
+ * a daily log edit.
+ */
+const changeLogInclude = {
+  store: { select: { name: true } },
+  customer: { select: { fullName: true } },
+  assignedStaffMember: { select: { fullName: true } }
+} as const;
+
+function buildDashboardChangeRows(
+  appointment: {
+    id: string;
+    storeId: string;
+    appointmentDate: Date;
+    appointmentTypeLabel: string;
+    visitType: VisitType;
+    assignedStaffMemberId: string | null;
+    purchased: boolean | null;
+    otherPurchase: boolean | null;
+    store: { name: string };
+    customer: { fullName: string };
+    assignedStaffMember: { fullName: string } | null;
+  },
+  next: {
+    staffMember: { id: string; fullName: string } | null;
+    purchased: boolean | null;
+    otherPurchase: boolean | null;
+  },
+  actor: Awaited<ReturnType<typeof getActingUser>>
+) {
+  const previousName = appointment.assignedStaffMember?.fullName ?? null;
+  // These cards fall back to the stored stylist rather than clearing it, so an
+  // absent submission is not a change.
+  const nextName = next.staffMember ? next.staffMember.fullName : previousName;
+
+  return buildAppointmentChangeRows({
+    context: {
+      appointmentId: appointment.id,
+      storeId: appointment.storeId,
+      storeName: appointment.store.name,
+      appointmentDate: appointment.appointmentDate,
+      guestName: appointment.customer.fullName
+    },
+    before: {
+      appointmentTypeLabel: appointment.appointmentTypeLabel,
+      visitType: appointment.visitType,
+      stylistName: previousName,
+      purchased: appointment.purchased,
+      otherPurchase: appointment.otherPurchase
+    },
+    after: {
+      appointmentTypeLabel: appointment.appointmentTypeLabel,
+      visitType: appointment.visitType,
+      stylistName: nextName,
+      purchased: next.purchased,
+      otherPurchase: next.otherPurchase
+    },
+    actor
+  });
 }
 
 function buildClientDateTime(baseDate: string, timeValue: string, offsetMinutesInput: string) {
@@ -233,7 +301,8 @@ export async function quickCheckoutCurrentCustomer(formData: FormData) {
   }
 
   const appointment = await prisma.appointment.findUnique({
-    where: { id: appointmentId }
+    where: { id: appointmentId },
+    include: changeLogInclude
   });
 
   if (!appointment) {
@@ -280,27 +349,45 @@ export async function quickCheckoutCurrentCustomer(formData: FormData) {
   const wearDate = wearDateInput ? new Date(`${wearDateInput}T00:00:00`) : null;
   const cbAppointmentAt = cbAppointmentAtInput ? new Date(cbAppointmentAtInput) : null;
 
-  await prisma.appointment.update({
-    where: { id: appointmentId },
-    data: {
-      assignedStaffMemberId: assignedStaffMember?.id || appointment.assignedStaffMemberId,
-      status: AppointmentStatus.COMPLETE,
-      timeOut: resolvedTimeOut,
-      checkedOutAt: new Date(),
-      wearDate: wearDate || appointment.wearDate,
-      leadSourceOptionId: leadSourceOption?.id || appointment.leadSourceOptionId,
-      leadSourceLabel: leadSourceOption?.label || appointment.leadSourceLabel,
-      pricePointOptionId: pricePointOption?.id || appointment.pricePointOptionId,
-      pricePointLabel: pricePointOption?.label || appointment.pricePointLabel,
-      sizeOptionId: sizeOption?.id || appointment.sizeOptionId,
-      sizeLabel: sizeOption?.label || appointment.sizeLabel,
+  const checkoutChangeRows = buildDashboardChangeRows(
+    appointment,
+    {
+      staffMember: assignedStaffMember,
+      // Mirrors exactly what the update below writes, so the log can never
+      // disagree with the record.
       purchased: skipsPurchased ? null : purchased,
-      otherPurchase,
-      comments: comments || null,
-      reasonDidNotBuyOptionId: !skipsPurchased && purchased === false ? reasonDidNotBuyOption?.id || null : null,
-      reasonDidNotBuyLabel: !skipsPurchased && purchased === false ? reasonDidNotBuyOption?.label || null : null,
-      cbAppointmentScheduled: !skipsPurchased && purchased === false ? cbAppointmentScheduledInput === "Yes" : false,
-      cbAppointmentAt: !skipsPurchased && purchased === false && cbAppointmentScheduledInput === "Yes" ? cbAppointmentAt : null
+      otherPurchase
+    },
+    await getActingUser()
+  );
+
+  await prisma.$transaction(async (tx) => {
+    await tx.appointment.update({
+      where: { id: appointmentId },
+      data: {
+        assignedStaffMemberId: assignedStaffMember?.id || appointment.assignedStaffMemberId,
+        status: AppointmentStatus.COMPLETE,
+        timeOut: resolvedTimeOut,
+        checkedOutAt: new Date(),
+        wearDate: wearDate || appointment.wearDate,
+        leadSourceOptionId: leadSourceOption?.id || appointment.leadSourceOptionId,
+        leadSourceLabel: leadSourceOption?.label || appointment.leadSourceLabel,
+        pricePointOptionId: pricePointOption?.id || appointment.pricePointOptionId,
+        pricePointLabel: pricePointOption?.label || appointment.pricePointLabel,
+        sizeOptionId: sizeOption?.id || appointment.sizeOptionId,
+        sizeLabel: sizeOption?.label || appointment.sizeLabel,
+        purchased: skipsPurchased ? null : purchased,
+        otherPurchase,
+        comments: comments || null,
+        reasonDidNotBuyOptionId: !skipsPurchased && purchased === false ? reasonDidNotBuyOption?.id || null : null,
+        reasonDidNotBuyLabel: !skipsPurchased && purchased === false ? reasonDidNotBuyOption?.label || null : null,
+        cbAppointmentScheduled: !skipsPurchased && purchased === false ? cbAppointmentScheduledInput === "Yes" : false,
+        cbAppointmentAt: !skipsPurchased && purchased === false && cbAppointmentScheduledInput === "Yes" ? cbAppointmentAt : null
+      }
+    });
+
+    if (checkoutChangeRows.length) {
+      await tx.appointmentChangeLog.createMany({ data: checkoutChangeRows });
     }
   });
 
@@ -325,7 +412,10 @@ export async function saveAppointmentDetails(formData: FormData) {
 
   if (!appointmentId) throw new Error("Appointment is required.");
 
-  const appointment = await prisma.appointment.findUnique({ where: { id: appointmentId } });
+  const appointment = await prisma.appointment.findUnique({
+    where: { id: appointmentId },
+    include: changeLogInclude
+  });
   if (!appointment) throw new Error("Appointment could not be found.");
 
   const skipsPurchased = skipsPurchasedField(appointment.appointmentTypeLabel);
@@ -343,20 +433,36 @@ export async function saveAppointmentDetails(formData: FormData) {
   const otherPurchase =
     otherPurchaseInput === "Yes" ? true : otherPurchaseInput === "No" ? false : appointment.otherPurchase;
 
-  await prisma.appointment.update({
-    where: { id: appointmentId },
-    data: {
-      assignedStaffMemberId: assignedStaffMember?.id || appointment.assignedStaffMemberId,
-      wearDate: wearDate || appointment.wearDate,
-      leadSourceOptionId: leadSourceOption?.id || appointment.leadSourceOptionId,
-      leadSourceLabel: leadSourceOption?.label || appointment.leadSourceLabel,
-      pricePointOptionId: pricePointOption?.id || appointment.pricePointOptionId,
-      pricePointLabel: pricePointOption?.label || appointment.pricePointLabel,
-      sizeOptionId: sizeOption?.id || appointment.sizeOptionId,
-      sizeLabel: sizeOption?.label || appointment.sizeLabel,
+  const detailChangeRows = buildDashboardChangeRows(
+    appointment,
+    {
+      staffMember: assignedStaffMember,
       purchased: skipsPurchased ? appointment.purchased : purchased,
-      otherPurchase,
-      comments: comments || null
+      otherPurchase
+    },
+    await getActingUser()
+  );
+
+  await prisma.$transaction(async (tx) => {
+    await tx.appointment.update({
+      where: { id: appointmentId },
+      data: {
+        assignedStaffMemberId: assignedStaffMember?.id || appointment.assignedStaffMemberId,
+        wearDate: wearDate || appointment.wearDate,
+        leadSourceOptionId: leadSourceOption?.id || appointment.leadSourceOptionId,
+        leadSourceLabel: leadSourceOption?.label || appointment.leadSourceLabel,
+        pricePointOptionId: pricePointOption?.id || appointment.pricePointOptionId,
+        pricePointLabel: pricePointOption?.label || appointment.pricePointLabel,
+        sizeOptionId: sizeOption?.id || appointment.sizeOptionId,
+        sizeLabel: sizeOption?.label || appointment.sizeLabel,
+        purchased: skipsPurchased ? appointment.purchased : purchased,
+        otherPurchase,
+        comments: comments || null
+      }
+    });
+
+    if (detailChangeRows.length) {
+      await tx.appointmentChangeLog.createMany({ data: detailChangeRows });
     }
   });
 

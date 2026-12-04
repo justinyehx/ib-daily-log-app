@@ -4,10 +4,12 @@ import { redirect } from "next/navigation";
 
 import { AppShell } from "@/components/app-shell";
 import { ReportFiltersForm } from "@/components/report-filters-form";
+import { StylistTrendTable } from "@/components/stylist-trend-table";
 import { getCurrentSession } from "@/lib/auth";
 import { formatMinutes, formatPercent } from "@/lib/reporting";
 import { formatStaffDisplayName } from "@/lib/staff-display";
 import { getAdminViewData, getStoreShellData } from "@/lib/reporting-data";
+import { getStylistTrendData } from "@/lib/stylist-trend-data";
 import { buildQuery } from "@/lib/query-utils";
 import { safeTimezone } from "@/lib/tz-utils";
 
@@ -28,6 +30,9 @@ export default async function AdminViewPage({ params, searchParams }: AdminViewP
   const cookieStore = await cookies();
   const timezone = safeTimezone(cookieStore.get("tz")?.value);
   const admin = await getAdminViewData(resolvedSearchParams, timezone);
+  // Follows the toolbar's reporting window, which also sets the column
+  // granularity: a week shows days, a month shows weeks, a year shows months.
+  const stylistTrend = await getStylistTrendData(admin.filters, admin.filters.store || "");
 
   if (!shell || !admin) return null;
 
@@ -165,6 +170,27 @@ export default async function AdminViewPage({ params, searchParams }: AdminViewP
               </tbody>
             </table>
           </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <div className="eyebrow">Stylist Trend</div>
+              <h3 className="panel-title">
+                {stylistTrend.windowLabel === "day"
+                  ? "Day by day"
+                  : stylistTrend.windowLabel === "week"
+                    ? "Week by week"
+                    : "Month by month"}
+              </h3>
+              <p className="panel-copy">
+                Close rate per stylist per {stylistTrend.windowLabel}, against her own average for
+                the selected window.
+                {admin.filters.store ? "" : " All stores combined — use the store filter above to narrow."}
+              </p>
+            </div>
+          </div>
+          <StylistTrendTable data={stylistTrend} />
         </section>
       </div>
     </AppShell>

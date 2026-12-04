@@ -3,9 +3,13 @@
 import { AppointmentStatus, StoreOptionKind, VisitType } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 
-import { getCurrentSession } from "@/lib/auth";
+import { getActingUser, getCurrentSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { normalizeName } from "@/lib/strings";
+import {
+  buildAppointmentChangeRows,
+  buildAppointmentDeletionRow
+} from "@/lib/server/appointment-change-log";
 import {
   resolveLocationForStore,
   resolveOptionForStore,
@@ -266,7 +270,13 @@ export async function updateDailyLogEntry(formData: FormData) {
   }
 
   const existingAppointment = await prisma.appointment.findUnique({
-    where: { id: appointmentId }
+    where: { id: appointmentId },
+    // Store and stylist names come along for the change log, which snapshots
+    // names rather than ids so it stays readable after staff leave.
+    include: {
+      store: { select: { name: true } },
+      assignedStaffMember: { select: { fullName: true } }
+    }
   });
 
   if (!existingAppointment) {
@@ -351,50 +361,98 @@ export async function updateDailyLogEntry(formData: FormData) {
     return resolved ?? existing;
   };
 
-  await prisma.appointment.update({
-    where: { id: appointmentId },
-    data: {
-      customerId: customer.id,
-      assignedStaffMemberId: resolveField(
-        assignedStaffMemberId,
-        assignedStaffMember?.id ?? null,
-        existingAppointment.assignedStaffMemberId
-      ),
-      locationId: resolveField(locationId, location?.id ?? null, existingAppointment.locationId),
+  // Resolved once rather than inline, because the change log needs to compare the
+  // stylist that is actually about to be written against the one already stored.
+  const nextAssignedStaffMemberId = resolveField(
+    assignedStaffMemberId,
+    assignedStaffMember?.id ?? null,
+    existingAppointment.assignedStaffMemberId
+  );
+  const nextStylistName =
+    nextAssignedStaffMemberId === null
+      ? null
+      : nextAssignedStaffMemberId === existingAppointment.assignedStaffMemberId
+        ? existingAppointment.assignedStaffMember?.fullName ?? null
+        : assignedStaffMember?.fullName ?? null;
+
+  // Resolved once so the log compares the same values that get written.
+  const nextPurchased = purchasedInput === "Yes" ? true : purchasedInput === "No" ? false : null;
+  const nextOtherPurchase =
+    otherPurchaseInput === "Yes" ? true : otherPurchaseInput === "No" ? false : null;
+
+  const changeRows = buildAppointmentChangeRows({
+    context: {
+      appointmentId,
+      storeId: existingAppointment.storeId,
+      storeName: existingAppointment.store.name,
       appointmentDate,
-      timeIn,
-      timeOut,
-      wearDate,
-      visitType,
-      appointmentTypeOptionId: appointmentTypeOption.id,
+      guestName
+    },
+    before: {
+      appointmentTypeLabel: existingAppointment.appointmentTypeLabel,
+      visitType: existingAppointment.visitType,
+      stylistName: existingAppointment.assignedStaffMember?.fullName ?? null,
+      purchased: existingAppointment.purchased,
+      otherPurchase: existingAppointment.otherPurchase
+    },
+    after: {
       appointmentTypeLabel: appointmentTypeOption.label,
-      leadSourceOptionId: resolveField(
-        leadSourceOptionId,
-        leadSourceOption?.id ?? null,
-        existingAppointment.leadSourceOptionId
-      ),
-      leadSourceLabel: resolveField(
-        leadSourceOptionId,
-        leadSourceOption?.label ?? null,
-        existingAppointment.leadSourceLabel
-      ),
-      pricePointOptionId: resolveField(
-        pricePointOptionId,
-        pricePointOption?.id ?? null,
-        existingAppointment.pricePointOptionId
-      ),
-      pricePointLabel: resolveField(
-        pricePointOptionId,
-        pricePointOption?.label ?? null,
-        existingAppointment.pricePointLabel
-      ),
-      sizeOptionId: resolveField(sizeOptionId, sizeOption?.id ?? null, existingAppointment.sizeOptionId),
-      sizeLabel: resolveField(sizeOptionId, sizeOption?.label ?? null, existingAppointment.sizeLabel),
-      status: resolvedStatus,
-      purchased: purchasedInput === "Yes" ? true : purchasedInput === "No" ? false : null,
-      otherPurchase: otherPurchaseInput === "Yes" ? true : otherPurchaseInput === "No" ? false : null,
-      comments: comments || null,
-      checkedOutAt: resolvedStatus === AppointmentStatus.COMPLETE ? timeOut || timeIn : null
+      visitType,
+      stylistName: nextStylistName,
+      purchased: nextPurchased,
+      otherPurchase: nextOtherPurchase
+    },
+    actor: await getActingUser()
+  });
+
+  // The edit and its audit rows commit together. Writing the log separately would
+  // leave a window where a tracked change lands with no record of it.
+  await prisma.$transaction(async (tx) => {
+    await tx.appointment.update({
+      where: { id: appointmentId },
+      data: {
+        customerId: customer.id,
+        assignedStaffMemberId: nextAssignedStaffMemberId,
+        locationId: resolveField(locationId, location?.id ?? null, existingAppointment.locationId),
+        appointmentDate,
+        timeIn,
+        timeOut,
+        wearDate,
+        visitType,
+        appointmentTypeOptionId: appointmentTypeOption.id,
+        appointmentTypeLabel: appointmentTypeOption.label,
+        leadSourceOptionId: resolveField(
+          leadSourceOptionId,
+          leadSourceOption?.id ?? null,
+          existingAppointment.leadSourceOptionId
+        ),
+        leadSourceLabel: resolveField(
+          leadSourceOptionId,
+          leadSourceOption?.label ?? null,
+          existingAppointment.leadSourceLabel
+        ),
+        pricePointOptionId: resolveField(
+          pricePointOptionId,
+          pricePointOption?.id ?? null,
+          existingAppointment.pricePointOptionId
+        ),
+        pricePointLabel: resolveField(
+          pricePointOptionId,
+          pricePointOption?.label ?? null,
+          existingAppointment.pricePointLabel
+        ),
+        sizeOptionId: resolveField(sizeOptionId, sizeOption?.id ?? null, existingAppointment.sizeOptionId),
+        sizeLabel: resolveField(sizeOptionId, sizeOption?.label ?? null, existingAppointment.sizeLabel),
+        status: resolvedStatus,
+        purchased: nextPurchased,
+        otherPurchase: nextOtherPurchase,
+        comments: comments || null,
+        checkedOutAt: resolvedStatus === AppointmentStatus.COMPLETE ? timeOut || timeIn : null
+      }
+    });
+
+    if (changeRows.length) {
+      await tx.appointmentChangeLog.createMany({ data: changeRows });
     }
   });
 
@@ -414,7 +472,18 @@ export async function deleteDailyLogEntry(formData: FormData) {
 
   const appointment = await prisma.appointment.findUnique({
     where: { id: appointmentId },
-    select: { storeId: true, deletedAt: true }
+    select: {
+      storeId: true,
+      deletedAt: true,
+      appointmentDate: true,
+      appointmentTypeLabel: true,
+      visitType: true,
+      purchased: true,
+      otherPurchase: true,
+      store: { select: { name: true } },
+      customer: { select: { fullName: true } },
+      assignedStaffMember: { select: { fullName: true } }
+    }
   });
 
   if (!appointment) {
@@ -431,10 +500,33 @@ export async function deleteDailyLogEntry(formData: FormData) {
     return;
   }
 
-  await prisma.appointment.update({
-    where: { id: appointmentId },
-    data: { deletedAt: new Date() }
+  const deletionRow = buildAppointmentDeletionRow({
+    context: {
+      appointmentId,
+      storeId: appointment.storeId,
+      storeName: appointment.store.name,
+      appointmentDate: appointment.appointmentDate,
+      guestName: appointment.customer.fullName
+    },
+    before: {
+      appointmentTypeLabel: appointment.appointmentTypeLabel,
+      visitType: appointment.visitType,
+      stylistName: appointment.assignedStaffMember?.fullName ?? null,
+      purchased: appointment.purchased,
+      otherPurchase: appointment.otherPurchase
+    },
+    actor: await getActingUser()
   });
+
+  // Same transaction as the removal: a delete that isn't recorded is the one case
+  // this log exists to catch, so it must not be possible for one to land alone.
+  await prisma.$transaction([
+    prisma.appointment.update({
+      where: { id: appointmentId },
+      data: { deletedAt: new Date() }
+    }),
+    prisma.appointmentChangeLog.create({ data: deletionRow })
+  ]);
 
   revalidatePath("/dashboard");
   revalidatePath("/daily-log");

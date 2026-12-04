@@ -10,7 +10,7 @@ import { getTodayDateString } from "@/lib/tz-utils";
 
 export type DailyLogView = "day" | "week" | "month" | "year" | "custom";
 
-type DailyLogFilters = {
+export type DailyLogFilters = {
   view: DailyLogView;
   day: string;
   week: string;
@@ -200,7 +200,8 @@ function hasMeaningfulReportingSearchParams(searchParams?: Record<string, string
   });
 }
 
-function getDateRange(filters: DailyLogFilters) {
+/** Exported so the change log panel reads the same window as the table above it. */
+export function getDateRange(filters: DailyLogFilters) {
   if (filters.view === "day") {
     const date = new Date(filters.day);
     return { start: startOfDay(date), end: endOfDay(date) };

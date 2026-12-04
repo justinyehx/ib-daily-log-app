@@ -16,12 +16,23 @@ function revalidateAll() {
   revalidatePath("/", "layout");
 }
 
-export async function signInDemo(formData: FormData) {
+export type SignInState = { error: string } | null;
+
+/**
+ * Signs a user in.
+ *
+ * Returns the problem rather than throwing. A thrown error inside a server
+ * action is masked by Next in production and lands on the app-wide error
+ * boundary, so a simple mistyped password appeared to staff as
+ * "Something went wrong on this page" with no hint that it was the password.
+ * Returning state lets the form show a plain message in place.
+ */
+export async function signInDemo(_previous: SignInState, formData: FormData): Promise<SignInState> {
   const email = asString(formData.get("email")).toLowerCase();
   const password = asString(formData.get("password"));
 
-  if (!email) {
-    throw new Error("Email is required.");
+  if (!email || !password) {
+    return { error: "Enter both your email and password." };
   }
 
   const user = await prisma.user.findUnique({
@@ -32,8 +43,15 @@ export async function signInDemo(formData: FormData) {
     }
   });
 
-  if (!user || !user.isActive || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
-    throw new Error("Email or password is incorrect.");
+  // Called out separately: a deactivated account looks identical to a wrong
+  // password otherwise, and staff would keep retrying a password that can
+  // never work.
+  if (user && !user.isActive) {
+    return { error: "This account has been deactivated. Ask an admin to re-enable it." };
+  }
+
+  if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
+    return { error: "That email and password don't match an account. Check for typos and try again." };
   }
 
   const cookieStore = await cookies();
