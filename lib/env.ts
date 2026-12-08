@@ -46,7 +46,9 @@ export const appEnv = {
   bridalLiveRetailerId: process.env.BRIDALLIVE_RETAILER_ID || "",
   bridalLiveApiKey: process.env.BRIDALLIVE_API_KEY || "",
   bridalLiveStoreConfig: process.env.BRIDALLIVE_STORE_CONFIG || "",
-  cronSecret: process.env.CRON_SECRET || ""
+  cronSecret: process.env.CRON_SECRET || "",
+  /** Bearer token for the read-only reporting feed. Empty disables the feed entirely. */
+  reportingApiToken: process.env.REPORTING_API_TOKEN || ""
 };
 
 export function getBridalLiveStoreConfig(storeSlug: string): BridalLiveStoreConfig | null {

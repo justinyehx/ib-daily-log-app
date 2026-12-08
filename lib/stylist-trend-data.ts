@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { runTimed } from "@/lib/server-performance";
 import { getDateRange, getStartOfWeek, type ReportingFilters } from "@/lib/reporting";
+import { COMBINED_SOURCE_SLUGS, COMBINED_STORE_SLUG } from "@/lib/store-views";
 
 /**
  * Stylist performance broken into columns, for the Admin View.
@@ -69,6 +70,11 @@ export type StylistTrendData = {
 };
 
 const DAY_MS = 86_400_000;
+
+/** Expands the virtual combined store into the real stores behind it. */
+function resolveStoreSlugs(storeSlug: string) {
+  return storeSlug === COMBINED_STORE_SLUG ? [...COMBINED_SOURCE_SLUGS] : [storeSlug];
+}
 
 /** Monday-start, borrowed from reporting so week columns line up with the rest of the app. */
 const startOfWeek = getStartOfWeek;
@@ -178,7 +184,9 @@ export async function getStylistTrendData(
         appointmentDate: { gte: start, lte: end },
         appointmentTypeLabel: { in: Array.from(new Set([SEEN_TYPE, ...SOLD_TYPES])) },
         assignedStaffMember: { role: "STYLIST" },
-        ...(storeSlug ? { store: { slug: storeSlug } } : {})
+        // The combined store has no row of its own, so matching its slug directly
+        // would quietly return nothing — an empty table rather than an error.
+        ...(storeSlug ? { store: { slug: { in: resolveStoreSlugs(storeSlug) } } } : {})
       },
       select: {
         appointmentDate: true,

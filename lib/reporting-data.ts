@@ -23,7 +23,12 @@ import {
   uniqueGuestCounts
 } from "@/lib/reporting";
 import { runTimed } from "@/lib/server-performance";
-import { getStoreViewShell } from "@/lib/store-views";
+import {
+  COMBINED_SOURCE_SLUGS,
+  COMBINED_STORE_NAME,
+  COMBINED_STORE_SLUG,
+  getStoreViewShell
+} from "@/lib/store-views";
 
 function hasMeaningfulReportingSearchParams(searchParams?: Record<string, string | string[] | undefined>) {
   if (!searchParams) return false;
@@ -717,7 +722,15 @@ export async function getAdminViewData(searchParams?: Record<string, string | st
         }
       }
     });
-    const filteredStores = filters.store ? stores.filter((store) => store.slug === filters.store) : stores;
+    // The combined store is a view, not a row in the database, so it resolves to
+    // its two real stores before anything is queried.
+    const combinedSelected = filters.store === COMBINED_STORE_SLUG;
+    const combinedSourceSlugs = COMBINED_SOURCE_SLUGS as readonly string[];
+    const filteredStores = combinedSelected
+      ? stores.filter((store) => combinedSourceSlugs.includes(store.slug))
+      : filters.store
+        ? stores.filter((store) => store.slug === filters.store)
+        : stores;
     const filteredStoreIds = filteredStores.map((store) => store.id);
 
     const appointments = await prisma.appointment.findMany({
@@ -745,17 +758,62 @@ export async function getAdminViewData(searchParams?: Record<string, string | st
       return acc;
     }, new Map<string, ReportingAppointment[]>());
 
-    const perStoreMetrics = filteredStores.map((store) => {
-      const appointments = appointmentsByStore.get(store.id) || [];
+    /**
+     * Stores as the business actually reads them.
+     *
+     * Galleria and Curve trade as one location with two sets of books, so they
+     * are reported here as a single store rather than as two. Keeping them apart
+     * duplicated anyone who works both sides — a stylist on both rotas appeared
+     * twice in a leaderboard whose whole job is to rank people once.
+     *
+     * Merging at this level, instead of appending a roll-up row beside the two
+     * originals, is also what makes the totals safe: every appointment belongs to
+     * exactly one group, so nothing can be counted twice by construction rather
+     * than by remembering to exclude a row.
+     */
+    type StoreGroup = {
+      key: string;
+      label: string;
+      stores: typeof filteredStores;
+    };
+
+    const combinedMembers = filteredStores.filter((store) => combinedSourceSlugs.includes(store.slug));
+    const standaloneStores = filteredStores.filter((store) => !combinedSourceSlugs.includes(store.slug));
+
+    const storeGroups: StoreGroup[] = [
+      ...standaloneStores.map((store) => ({ key: store.slug, label: store.name, stores: [store] })),
+      // Drilling into Galleria on its own still shows Galleria, under its own
+      // name — the pairing only applies when both sides are in view.
+      ...(combinedMembers.length
+        ? [
+            {
+              key: combinedMembers.length > 1 ? COMBINED_STORE_SLUG : combinedMembers[0].slug,
+              label: combinedMembers.length > 1 ? COMBINED_STORE_NAME : combinedMembers[0].name,
+              stores: combinedMembers
+            }
+          ]
+        : [])
+    ];
+
+    const perStoreMetrics = storeGroups.map((group) => {
+      // Appointments are pooled first and filtered second, so every rate below is
+      // recomputed from the combined pool. Averaging the two stores' percentages
+      // instead would let a quiet day count as much as a busy one.
+      const appointments = group.stores.flatMap((store) => appointmentsByStore.get(store.id) || []);
+      const groupStaff = Array.from(
+        new Map(
+          group.stores.flatMap((store) => store.staffMembers).map((member) => [member.fullName, member])
+        ).values()
+      );
 
       const filteredAppointments = applyAppointmentFilters(appointments as ReportingAppointment[], filters);
       const stylistRows = getAvailableStylistNames(
-        store.staffMembers.map((member) => ({ fullName: member.fullName, role: member.role })),
+        groupStaff.map((member) => ({ fullName: member.fullName, role: member.role })),
         filteredAppointments as ReportingAppointment[],
         includeAllRoles
       )
         .map((name) => stylistMetricsFromAppointments(name, filteredAppointments as ReportingAppointment[], filters))
-        .map((row) => ({ ...row, storeLabel: store.name, guestsSeen: row.appointmentsCount }))
+        .map((row) => ({ ...row, storeLabel: group.label, guestsSeen: row.appointmentsCount }))
         .filter(hasMeaningfulStylistMetrics);
 
       const bridesSeen = filteredAppointments.filter((appointment) =>
@@ -776,25 +834,32 @@ export async function getAdminViewData(searchParams?: Record<string, string | st
           Boolean(appointment.timeOut)
       );
 
+      const durationMinutes = durationPool.reduce((sum, appointment) => {
+        if (!appointment.timeOut) return sum;
+        return sum + Math.max(Math.round((appointment.timeOut.getTime() - appointment.timeIn.getTime()) / 60000), 0);
+      }, 0);
+
       return {
-        storeId: store.id,
-        storeLabel: store.name,
+        storeId: group.key,
+        storeLabel: group.label,
         appointments: filteredAppointments,
         stylistRows,
         guestsSeen: filteredAppointments.length,
         bridesSeen,
         bridesSold,
+        // Exposed so the summary card can add up the same denominator the rows
+        // use. bridesSeen is NOT that denominator — it includes comeback brides,
+        // which count as seen but have never been part of close rate.
+        closeRateSeen,
         closeRate: getCloseRateValue(closeRateSeen, bridesSold),
         cbRate: cbEligible.length ? cbScheduled.length / cbEligible.length : 0,
         addOnRate: filteredAppointments.length ? addOnCount / filteredAppointments.length : 0,
-        averageDuration: durationPool.length
-          ? Math.round(
-              durationPool.reduce((sum, appointment) => {
-                if (!appointment.timeOut) return sum;
-                return sum + Math.max(Math.round((appointment.timeOut.getTime() - appointment.timeIn.getTime()) / 60000), 0);
-              }, 0) / durationPool.length
-            )
-          : 0
+        averageDuration: durationPool.length ? Math.round(durationMinutes / durationPool.length) : 0,
+        // Carried through so the summary card can pool them. Averaging the stores'
+        // averages would weight a store with 40 appointments the same as one with
+        // 400.
+        durationMinutes,
+        durationCount: durationPool.length
       };
     });
 
@@ -826,12 +891,18 @@ export async function getAdminViewData(searchParams?: Record<string, string | st
   const combinedGuestsSeen = perStoreMetrics.reduce((sum, metric) => sum + metric.guestsSeen, 0);
   const combinedBridesSeen = perStoreMetrics.reduce((sum, metric) => sum + metric.bridesSeen, 0);
   const combinedBridesSold = perStoreMetrics.reduce((sum, metric) => sum + metric.bridesSold, 0);
-  const combinedAverageDurationPool = perStoreMetrics.filter((metric) => metric.averageDuration > 0);
+  // The close-rate denominator, summed from the stores rather than taken from
+  // combinedBridesSeen — see the note on closeRateSeen above.
+  const combinedCloseRateSeen = perStoreMetrics.reduce((sum, metric) => sum + metric.closeRateSeen, 0);
+  const combinedDurationMinutes = perStoreMetrics.reduce((sum, metric) => sum + metric.durationMinutes, 0);
+  const combinedDurationCount = perStoreMetrics.reduce((sum, metric) => sum + metric.durationCount, 0);
 
     return {
       filters,
       filterSummary: getFilterSummary(filters),
-      selectedStoreLabel: stores.find((store) => store.slug === filters.store)?.name || "",
+      selectedStoreLabel: combinedSelected
+        ? COMBINED_STORE_NAME
+        : stores.find((store) => store.slug === filters.store)?.name || "",
       stores: storeRows,
       pricePointOptions: Array.from(
         new Set(
@@ -854,7 +925,14 @@ export async function getAdminViewData(searchParams?: Record<string, string | st
           )
         )
       ).sort((a, b) => a.localeCompare(b)),
-      storeOptions: stores.map((store) => ({ value: store.slug, label: store.name })),
+      // The combined view leads, because it is how Galleria and Curve are read by
+      // default. The individual slugs stay available for drilling into one side.
+      storeOptions: [
+        ...(stores.filter((store) => combinedSourceSlugs.includes(store.slug)).length > 1
+          ? [{ value: COMBINED_STORE_SLUG, label: COMBINED_STORE_NAME }]
+          : []),
+        ...stores.map((store) => ({ value: store.slug, label: store.name }))
+      ],
       summaryCards: [
         { label: "Reporting Window", value: getFilterSummary(filters), compact: true },
         { label: "Guests Seen", value: String(combinedGuestsSeen) },
@@ -862,17 +940,12 @@ export async function getAdminViewData(searchParams?: Record<string, string | st
         { label: "Brides Sold", value: String(combinedBridesSold) },
         {
           label: "Combined Close Rate",
-          value: formatPercent(getCloseRateValue(combinedBridesSeen, combinedBridesSold))
+          value: formatPercent(getCloseRateValue(combinedCloseRateSeen, combinedBridesSold))
         },
         {
           label: "Average Duration",
-          value: combinedAverageDurationPool.length
-            ? formatMinutes(
-                Math.round(
-                  combinedAverageDurationPool.reduce((sum, metric) => sum + metric.averageDuration, 0) /
-                    combinedAverageDurationPool.length
-                )
-              )
+          value: combinedDurationCount
+            ? formatMinutes(Math.round(combinedDurationMinutes / combinedDurationCount))
             : "0m"
         }
       ],
